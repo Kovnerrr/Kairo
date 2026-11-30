@@ -22,7 +22,8 @@ enum PreviewContainer {
     static func make(
         tasks: [TaskItem]? = nil,
         journalEntries: [JournalEntry]? = nil,
-        moods: [DailyMood] = []
+        moods: [DailyMood] = [],
+        reflections: [DailyReflection] = []
     ) -> ModelContainer {
         let previewTasks = tasks ?? SampleData.tasks
         let previewJournalEntries = journalEntries ?? SampleData.journalEntries
@@ -38,6 +39,7 @@ enum PreviewContainer {
                 JournalEntry.self,
                 JournalPhoto.self,
                 JournalFile.self,
+                DailyReflection.self,
                 configurations: configuration
             )
 
@@ -53,6 +55,10 @@ enum PreviewContainer {
 
             moods.forEach { mood in
                 context.insert(mood)
+            }
+
+            reflections.forEach { reflection in
+                context.insert(reflection)
             }
 
             if context.hasChanges {

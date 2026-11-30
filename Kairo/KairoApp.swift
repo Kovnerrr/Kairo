@@ -36,7 +36,8 @@ struct KairoApp: App {
             DailyMood.self,
             JournalEntry.self,
             JournalPhoto.self,
-            JournalFile.self
+            JournalFile.self,
+            DailyReflection.self
         ])
     }
 }

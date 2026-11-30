@@ -7,11 +7,11 @@
 
 import Foundation
 
-/// Builds a Gregorian day key using the current time zone.
+/// Builds a Gregorian day key in the specified time zone.
 enum MoodDayKey {
-    static func make(for date: Date) -> String {
+    static func make(for date: Date, timeZone: TimeZone = .current) -> String {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+        calendar.timeZone = timeZone
         
         let components = calendar.dateComponents(
             [.year, .month, .day],
