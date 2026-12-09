@@ -8,12 +8,27 @@
 import SwiftUI
 import SwiftData
 
+// MARK: - Reflection Navigation
+
+private enum DailyReflectionRoute: Hashable {
+    case history
+    case detail(dayKey: String)
+}
+
+// MARK: - Reflection Sheet
+private struct DailyReflectionSheet: Identifiable {
+    let dayKey: String
+
+    var id: String { dayKey }
+}
+
 struct JournalView: View {
     // MARK: - Data
     
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
-    
+    @Environment(\.timeZone) private var timeZone
+
     @Query(
         sort: \JournalEntry.createdAt,
         order: .reverse
@@ -31,7 +46,13 @@ struct JournalView: View {
     @State private var fileSessionID: UUID?
     @State private var currentDate = Date.now
     private let previewReferenceDate: Date?
-    
+
+    // MARK: - Reflection State
+
+    @State private var reflectionState: DailyReflectionCardState = .loading
+    @State private var reflectionRoute: DailyReflectionRoute?
+    @State private var reflectionSheet: DailyReflectionSheet?
+
     // MARK: - Initialization
 
     init(
@@ -91,6 +112,17 @@ struct JournalView: View {
                     entry: entry
                 )
             }
+            .navigationDestination(item: $reflectionRoute) { route in
+                switch route {
+                case .history:
+                    DailyReflectionHistoryView()
+
+                case .detail(let dayKey):
+                    DailyReflectionDetailView(
+                        dayKey: dayKey
+                    )
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -113,6 +145,19 @@ struct JournalView: View {
                 ) { formData in
                     try await createEntry(from: formData)
                 }
+            }
+            .sheet(
+                item: $reflectionSheet,
+                onDismiss: {
+                    refreshReflectionState()
+                }
+            ) { sheet in
+                DailyReflectionFormView(
+                    draft: DailyReflectionDraft(
+                        dayKey: sheet.dayKey
+                    ),
+                    onSave: {}
+                )
             }
             .alert(
                 "Delete Journal Entry?",
@@ -163,8 +208,21 @@ struct JournalView: View {
                 }
             }
             .onChange(of: scenePhase) { _, newPhase in
-                if newPhase == .active && previewReferenceDate == nil {
+                guard newPhase == .active else {
+                    return
+                }
+
+                if previewReferenceDate == nil {
                     currentDate = .now
+                }
+
+                if displayMode == .entries {
+                    refreshReflectionState()
+                }
+            }
+            .onChange(of: timeZone) { _, _ in
+                if displayMode == .entries {
+                    refreshReflectionState()
                 }
             }
             .task {
@@ -172,8 +230,14 @@ struct JournalView: View {
                     of: Calendar.self,
                     for: .calendarDayChanged
                 ) {
-                    if previewReferenceDate == nil {
-                        currentDate = .now
+                    guard previewReferenceDate == nil else {
+                        continue
+                    }
+
+                    currentDate = .now
+
+                    if displayMode == .entries {
+                        refreshReflectionState()
                     }
                 }
             }
@@ -194,41 +258,54 @@ struct JournalView: View {
         .padding(.vertical, 8)
     }
     
-    @ViewBuilder
     private var entriesContent: some View {
         let memories = onThisDayMemories
-        if entries.isEmpty {
-            EmptyStateView(
-                systemImageName: "book.closed",
-                title: "No Journal Entries",
-                message: "Write about your day or anything you want to remember"
+
+        return List {
+            DailyReflectionCardView(
+                state: reflectionState,
+                onToday: handleTodayReflection,
+                onHistory: {
+                    reflectionRoute = .history
+                }
             )
-            .padding(.horizontal)
-        } else {
-            List {
-                if !memories.isEmpty {
-                    Section("On This Day") {
-                        ForEach(memories) { entry in
-                            if let yearsAgo = OnThisDayMatcher.yearsAgo(
-                                entryDate: entry.entryDate,
-                                referenceDate: currentDate,
-                                calendar: .current
-                            ) {
-                                NavigationLink {
-                                    JournalEntryDetailView(entry: entry)
-                                } label: {
-                                    OnThisDayCardView(
-                                        entry: entry,
-                                        yearsAgo: yearsAgo
-                                    )
-                                }
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+
+            if !memories.isEmpty {
+                Section("On This Day") {
+                    ForEach(memories) { entry in
+                        if let yearsAgo = OnThisDayMatcher.yearsAgo(
+                            entryDate: entry.entryDate,
+                            referenceDate: currentDate,
+                            calendar: .current
+                        ) {
+                            NavigationLink {
+                                JournalEntryDetailView(entry: entry)
+                            } label: {
+                                OnThisDayCardView(
+                                    entry: entry,
+                                    yearsAgo: yearsAgo
+                                )
                             }
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
                         }
                     }
                 }
-                
+            }
+
+            if entries.isEmpty {
+                EmptyStateView(
+                    systemImageName: "book.closed",
+                    title: "No Journal Entries",
+                    message: "Write about your day or anything you want to remember"
+                )
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            } else {
                 ForEach(entries) { entry in
                     NavigationLink {
                         JournalEntryDetailView(
@@ -253,12 +330,15 @@ struct JournalView: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(Color.clear)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(Color.clear)
+        .onAppear {
+            refreshReflectionState()
         }
     }
-    
+
     private var photosContent: some View {
         JournalPhotoGalleryView(
             entries: entries,
@@ -267,7 +347,73 @@ struct JournalView: View {
             }
         )
     }
-    
+
+    // MARK: - Reflection Actions
+
+    private var todayReflectionDayKey: String {
+        MoodDayKey.make(
+            for: previewReferenceDate ?? .now,
+            timeZone: timeZone
+        )
+    }
+
+    private func refreshReflectionState() {
+        reflectionState = .loading
+
+        let dayKey = todayReflectionDayKey
+
+        let readContext = ModelContext(
+            modelContext.container
+        )
+        readContext.autosaveEnabled = false
+
+        do {
+            let reflection = try DailyReflectionPersistence.fetch(
+                dayKey: dayKey,
+                in: readContext
+            )
+
+            reflectionState = reflection == nil
+                ? .absent
+                : .present
+        } catch {
+            reflectionState = .error
+        }
+    }
+
+    private func handleTodayReflection() {
+        if reflectionState == .error {
+            refreshReflectionState()
+            return
+        }
+
+        let dayKey = todayReflectionDayKey
+
+        let readContext = ModelContext(
+            modelContext.container
+        )
+        readContext.autosaveEnabled = false
+
+        do {
+            let reflection = try DailyReflectionPersistence.fetch(
+                dayKey: dayKey,
+                in: readContext
+            )
+
+            if reflection != nil {
+                reflectionState = .present
+                reflectionRoute = .detail(dayKey: dayKey)
+            } else {
+                reflectionState = .absent
+                reflectionSheet = DailyReflectionSheet(
+                    dayKey: dayKey
+                )
+            }
+        } catch {
+            reflectionState = .error
+        }
+    }
+
     // MARK: - Actions
     
     private func createEntry(
@@ -721,4 +867,30 @@ struct JournalView: View {
         .font(AppTheme.Typography.body)
         .tint(AppTheme.accent)
         .preferredColorScheme(.dark)
+}
+
+#Preview("Daily Reflection - Completed Today") {
+    let referenceDate = Date.now
+
+    let reflection = DailyReflection(
+        dayKey: MoodDayKey.make(
+            for: referenceDate
+        ),
+        wentWell: "I made progress with SwiftUI.",
+        wasChallenging: "Understanding navigation.",
+        gratefulFor: "My family and the opportunity to learn."
+    )
+
+    JournalView(
+        previewReferenceDate: referenceDate
+    )
+    .modelContainer(
+        PreviewContainer.make(
+            tasks: [],
+            journalEntries: [],
+            reflections: [reflection]
+        )
+    )
+    .font(AppTheme.Typography.body)
+    .tint(AppTheme.accent)
 }

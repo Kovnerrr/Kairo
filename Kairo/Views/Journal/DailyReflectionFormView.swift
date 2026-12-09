@@ -14,6 +14,7 @@ struct DailyReflectionFormView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.locale) private var locale
 
     // MARK: - State
 
@@ -61,19 +62,22 @@ struct DailyReflectionFormView: View {
                         answerEditor(
                             title: "What went well today?",
                             systemImage: "sun.max",
-                            text: $draft.wentWell
+                            text: $draft.wentWell,
+                            accessibilityID: "reflection.answer.wentWell"
                         )
 
                         answerEditor(
                             title: "What was challenging?",
                             systemImage: "mountain.2",
-                            text: $draft.wasChallenging
+                            text: $draft.wasChallenging,
+                            accessibilityID: "reflection.answer.wasChallenging"
                         )
 
                         answerEditor(
                             title: "What am I grateful for?",
                             systemImage: "heart",
-                            text: $draft.gratefulFor
+                            text: $draft.gratefulFor,
+                            accessibilityID: "reflection.answer.gratefulFor"
                         )
                     }
                     .padding(.horizontal, 20)
@@ -89,6 +93,7 @@ struct DailyReflectionFormView: View {
                         dismiss()
                     }
                     .font(AppTheme.Typography.button)
+                    .accessibilityIdentifier("reflection.cancel")
                 }
 
                 ToolbarItem(placement: .confirmationAction) {
@@ -97,6 +102,7 @@ struct DailyReflectionFormView: View {
                     }
                     .font(AppTheme.Typography.button)
                     .disabled(!draft.isValid)
+                    .accessibilityIdentifier("reflection.save")
                 }
             }
             .alert(
@@ -127,15 +133,12 @@ struct DailyReflectionFormView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(draft.dayKey)
-                .font(AppTheme.Typography.secondary)
-                .foregroundStyle(.secondary)
-
-            Text("Take a moment to reflect")
-                .font(AppTheme.Typography.detailTitle)
-                .foregroundStyle(.primary)
-
-            Text("Answer one or more questions about your day.")
+            Text(
+                ReflectionDateFormatter.string(
+                    for: draft.dayKey,
+                    locale: locale
+                )
+            )
                 .font(AppTheme.Typography.body)
                 .foregroundStyle(.secondary)
         }
@@ -145,7 +148,8 @@ struct DailyReflectionFormView: View {
     private func answerEditor(
         title: String,
         systemImage: String,
-        text: Binding<String>
+        text: Binding<String>,
+        accessibilityID: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(title, systemImage: systemImage)
@@ -158,6 +162,7 @@ struct DailyReflectionFormView: View {
                 .scrollContentBackground(.hidden)
                 .frame(minHeight: 120)
                 .accessibilityLabel(Text(title))
+                .accessibilityIdentifier(accessibilityID)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -294,4 +299,25 @@ struct DailyReflectionFormView: View {
     .font(AppTheme.Typography.body)
     .tint(AppTheme.accent)
     .dynamicTypeSize(.accessibility3)
+}
+
+#Preview("German Date") {
+    DailyReflectionFormView(
+        draft: DailyReflectionDraft(
+            dayKey: "2026-12-07"
+        ),
+        onSave: {}
+    )
+    .modelContainer(
+        PreviewContainer.make(
+            tasks: [],
+            journalEntries: []
+        )
+    )
+    .font(AppTheme.Typography.body)
+    .tint(AppTheme.accent)
+    .environment(
+        \.locale,
+        Locale(identifier: "de_DE")
+    )
 }

@@ -45,35 +45,53 @@ actor JournalFileStorage {
     )
     
     // MARK: - Initialization
-    
+
     init(
         fileManager: FileManager = .default,
         storageRoot: URL? = nil,
         temporaryRoot: URL? = nil
     ) {
         self.fileManager = fileManager
+
+        // Keep UI test documents and staging isolated from normal storage.
+        #if DEBUG
+        let testRoot = UITestConfiguration.rootDirectory(
+            fileManager: fileManager
+        )
+        #else
+        let testRoot: URL? = nil
+        #endif
+
         let applicationSupport = storageRoot
+        ?? testRoot?.appending(
+            path: "Storage",
+            directoryHint: .isDirectory
+        )
         ?? fileManager.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
-        ) [0]
-        
+        )[0]
+
         let temporaryDirectory = temporaryRoot
+        ?? testRoot?.appending(
+            path: "Temporary",
+            directoryHint: .isDirectory
+        )
         ?? fileManager.temporaryDirectory
-        
+
         self.documentsDirectory = applicationSupport
             .appending(
                 path: "JournalFiles/Documents",
                 directoryHint: .isDirectory
             )
-        
+
         self.stagingDirectory = temporaryDirectory
             .appending(
                 path: "KairoJournalFileStaging",
                 directoryHint: .isDirectory
             )
     }
-    
+
     // MARK: - Directory Management
     
     func prepareDirectories() throws {

@@ -15,7 +15,61 @@ struct KairoApp: App {
     
     @State private var startupPhase: JournalStartupPhase = .idle
     @State private var recoveryStorage = JournalFileStorage()
-    
+
+    // MARK: - Persistence
+
+    private static let modelContainer: ModelContainer = {
+        let schema = Schema([
+            TaskItem.self,
+            DailyMood.self,
+            JournalEntry.self,
+            JournalPhoto.self,
+            JournalFile.self,
+            DailyReflection.self
+        ])
+
+        do {
+            #if DEBUG
+            if let testRoot = UITestConfiguration.rootDirectory() {
+                try FileManager.default.createDirectory(
+                    at: testRoot,
+                    withIntermediateDirectories: true,
+                    attributes: nil
+                )
+
+                let storeURL = testRoot.appending(
+                    path: "reflection.store"
+                )
+
+                let configuration = ModelConfiguration(
+                    schema: schema,
+                    url: storeURL,
+                    cloudKitDatabase: .none
+                )
+
+                return try ModelContainer(
+                    for: schema,
+                    configurations: [configuration]
+                )
+            }
+            #endif
+
+            let configuration = ModelConfiguration(
+                schema: schema
+            )
+
+            return try ModelContainer(
+                for: schema,
+                configurations: [configuration]
+            )
+
+        } catch {
+            fatalError(
+                "Failed to create ModelContainer: \(error)"
+            )
+        }
+    }()
+
     // MARK: - Body
     
     var body: some Scene {
@@ -28,17 +82,8 @@ struct KairoApp: App {
             .tint(AppTheme.accent)
         }
         
-        // The model container makes SwiftData models available
-        // throughout the app's SwiftUI hierarchy.
-        
-        .modelContainer(for: [
-            TaskItem.self,
-            DailyMood.self,
-            JournalEntry.self,
-            JournalPhoto.self,
-            JournalFile.self,
-            DailyReflection.self
-        ])
+        // Inject the shared model container into the SwiftUI hierarchy.
+        .modelContainer(Self.modelContainer)
     }
 }
 

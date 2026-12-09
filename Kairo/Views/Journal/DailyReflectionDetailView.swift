@@ -13,6 +13,7 @@ struct DailyReflectionDetailView: View {
     // MARK: - Environment
 
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.locale) private var locale
 
     // MARK: - State
 
@@ -75,6 +76,7 @@ struct DailyReflectionDetailView: View {
                         draftToEdit = reflectionDraft
                     }
                     .font(AppTheme.Typography.button)
+                    .accessibilityIdentifier("reflection.edit")
                 }
             }
         }
@@ -112,9 +114,13 @@ struct DailyReflectionDetailView: View {
     ) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text(reflection.dayKey)
-                    .font(AppTheme.Typography.secondary)
-                    .foregroundStyle(.secondary)
+                Text(ReflectionDateFormatter.string(
+                    for: reflection.dayKey,
+                    locale: locale
+                )
+                )
+                .font(AppTheme.Typography.secondary)
+                .foregroundStyle(.secondary)
 
                 Text("Your Daily Reflection")
                     .font(AppTheme.Typography.detailTitle)
@@ -123,19 +129,22 @@ struct DailyReflectionDetailView: View {
                 answerCard(
                     title: "What went well today?",
                     systemImage: "sun.max",
-                    answer: reflection.wentWell
+                    answer: reflection.wentWell,
+                    accessibilityID: "reflection.detail.wentWell"
                 )
 
                 answerCard(
                     title: "What was challenging?",
                     systemImage: "mountain.2",
-                    answer: reflection.wasChallenging
+                    answer: reflection.wasChallenging,
+                    accessibilityID: "reflection.detail.wasChallenging"
                 )
 
                 answerCard(
                     title: "What am I grateful for?",
                     systemImage: "heart",
-                    answer: reflection.gratefulFor
+                    answer: reflection.gratefulFor,
+                    accessibilityID: "reflection.detail.gratefulFor"
                 )
             }
             .padding(.horizontal, 20)
@@ -146,7 +155,8 @@ struct DailyReflectionDetailView: View {
     private func answerCard(
         title: String,
         systemImage: String,
-        answer: String
+        answer: String,
+        accessibilityID: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(title, systemImage: systemImage)
@@ -157,11 +167,13 @@ struct DailyReflectionDetailView: View {
                 Text("Not answered")
                     .font(AppTheme.Typography.secondary)
                     .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(accessibilityID)
             } else {
                 Text(answer)
                     .font(AppTheme.Typography.body)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
+                    .accessibilityIdentifier(accessibilityID)
                     .fixedSize(
                         horizontal: false,
                         vertical: true
