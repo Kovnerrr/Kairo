@@ -14,6 +14,7 @@ struct JournalEntryFormData {
     var bodyText: String
     var entryDate: Date
     let originalUpdatedAt: Date?
+    var cover: JournalCover = .none
     var photos: [JournalPhotoDraft] = []
     var files: [JournalFileDraft] = []
     
@@ -27,7 +28,16 @@ struct JournalEntryFormData {
         Set(photos.map(\.id)).count == photos.count &&
         Set(files.map(\.id)).count == files.count
     }
-    
+
+    var resolvedCoverKey: String? {
+        if case .photo(let id) = cover,
+           !photos.contains(where: { $0.id == id }) {
+            return nil
+        }
+
+        return cover.key
+    }
+
     // MARK: - Initialization
     
     init(title: String = "", bodyText: String = "", entryDate: Date = .now) {
@@ -42,7 +52,8 @@ struct JournalEntryFormData {
         self.bodyText = entry.bodyText
         self.entryDate = entry.entryDate
         self.originalUpdatedAt = entry.updatedAt
-        
+        self.cover = JournalCover(key: entry.coverKey)
+
         // Load existing photos.
         self.photos = entry.photos
             .sorted { $0.position < $1.position }
@@ -67,11 +78,49 @@ struct JournalEntryFormData {
                 )
             }
     }
+
+    // MARK: - Editing
+
+    mutating func removePhoto(id: UUID) {
+        photos.removeAll { $0.id == id }
+
+        if cover == .photo(id) {
+            cover = .none
+        }
+    }
+
+    func applyEditableFields(
+        to entry: JournalEntry,
+        now: Date = .now
+    ) throws {
+        guard let originalUpdatedAt,
+              entry.updatedAt == originalUpdatedAt else {
+            throw JournalEntrySaveError.entryChanged
+        }
+
+        let previousUpdatedAt = entry.updatedAt
+
+        entry.title = title.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        entry.bodyText = bodyText.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        entry.entryDate = entryDate
+        entry.coverKey = resolvedCoverKey
+
+        entry.updatedAt = max(
+            now,
+            previousUpdatedAt.addingTimeInterval(0.001)
+        )
+    }
 }
 
 // MARK: - Save Errors
 
-enum JournalEntrySaveError: LocalizedError {
+enum JournalEntrySaveError: LocalizedError,Equatable {
     case invalidForm
     case entryUnavailable
     case entryChanged

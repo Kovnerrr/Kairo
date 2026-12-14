@@ -451,7 +451,8 @@ struct JournalView: View {
                     ),
                     entryDate: formData.entryDate,
                     createdAt: now,
-                    updatedAt: now
+                    updatedAt: now,
+                    coverKey: formData.resolvedCoverKey
                 )
 
                 for (position, draft) in formData.photos.enumerated() {

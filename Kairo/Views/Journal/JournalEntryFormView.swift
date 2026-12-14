@@ -511,9 +511,7 @@ struct JournalEntryFormView: View {
             .accessibilityHidden(true)
             
             Button {
-                formData.photos.removeAll {
-                    $0.id == photo.id
-                }
+                formData.removePhoto(id: photo.id)
             } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title3)

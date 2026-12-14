@@ -308,11 +308,6 @@ struct JournalEntryDetailView: View {
                 throw JournalEntrySaveError.entryUnavailable
             }
 
-            guard let originalUpdatedAt = formData.originalUpdatedAt,
-                  currentEntry.updatedAt == originalUpdatedAt else {
-                throw JournalEntrySaveError.entryChanged
-            }
-
             let existingPhotos = Array(currentEntry.photos)
             let existingFiles = Array(currentEntry.files)
 
@@ -327,16 +322,7 @@ struct JournalEntryDetailView: View {
             removedFileNames = removedFiles.map(\.storedFileName)
 
             do {
-                currentEntry.title = formData.title.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                )
-
-                currentEntry.bodyText = formData.bodyText.trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                )
-
-                currentEntry.entryDate = formData.entryDate
-                currentEntry.updatedAt = .now
+                try formData.applyEditableFields(to: currentEntry)
 
                 for photo in existingPhotos {
                     if !retainedPhotoIDs.contains(photo.id) {

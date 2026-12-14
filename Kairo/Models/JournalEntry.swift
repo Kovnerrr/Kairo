@@ -19,7 +19,8 @@ final class JournalEntry {
     var entryDate: Date
     var createdAt: Date
     var updatedAt: Date
-    
+    var coverKey: String? = nil
+
     // MARK: - Relationships
     
     @Relationship(deleteRule: .cascade, inverse: \JournalPhoto.entry)
@@ -36,7 +37,8 @@ final class JournalEntry {
         bodyText: String,
         entryDate: Date = .now,
         createdAt: Date = .now,
-        updatedAt: Date = .now
+        updatedAt: Date = .now,
+        coverKey: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -44,5 +46,6 @@ final class JournalEntry {
         self.entryDate = entryDate
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.coverKey = coverKey
     }
 }
