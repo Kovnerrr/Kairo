@@ -234,6 +234,114 @@ struct JournalCoverTests {
         #expect(draft.resolvedCoverKey == nil)
     }
 
+    // MARK: - Photo Limit
+
+    @Test
+    func photoLimitAcceptsFiveAndRejectsSix() {
+        var draft = JournalEntryFormData()
+
+        draft.title = "Test entry"
+        draft.bodyText = "Test body"
+        draft.photos = (0..<5).map { _ in makePhotoDraft() }
+
+        #expect(draft.isValid)
+
+        draft.photos.append(makePhotoDraft())
+
+        #expect(!draft.isValid)
+    }
+
+    // MARK: - Cover Replacement
+
+    @Test
+    func replacingCoverPreservesExistingPhotos() throws {
+        let configuration = ModelConfiguration(
+            isStoredInMemoryOnly: true
+        )
+
+        let container = try ModelContainer(
+            for: JournalEntry.self,
+            JournalPhoto.self,
+            JournalFile.self,
+            configurations: configuration
+        )
+
+        let context = ModelContext(container)
+
+        let firstID = UUID()
+        let secondID = UUID()
+
+        let entry = JournalEntry(
+            title: "Test entry",
+            bodyText: "Test body",
+            coverKey: JournalCover.photo(firstID).key
+        )
+
+        let firstPhoto = JournalPhoto(
+            id: firstID,
+            position: 0,
+            imageData: Data([1, 2, 3]),
+            thumbnailData: Data([1, 2, 3]),
+            entry: entry
+        )
+
+        let secondPhoto = JournalPhoto(
+            id: secondID,
+            position: 1,
+            imageData: Data([4, 5, 6]),
+            thumbnailData: Data([4, 5, 6]),
+            entry: entry
+        )
+
+        entry.photos = [firstPhoto, secondPhoto]
+
+        context.insert(entry)
+
+        try context.save()
+
+        let entryID = entry.id
+
+        // Replace the existing cover.
+
+        var draft = JournalEntryFormData(entry: entry)
+
+        draft.cover = .photo(secondID)
+
+        try draft.applyEditableFields(to: entry)
+
+        try context.save()
+
+        // Fetch the saved entry using a new context.
+
+        let readContext = ModelContext(container)
+
+        let descriptor = FetchDescriptor<JournalEntry>()
+
+        let entries = try readContext.fetch(descriptor)
+
+        let savedEntry = try #require(
+            entries.first { $0.id == entryID }
+        )
+
+        #expect(
+            savedEntry.coverKey ==
+            JournalCover.photo(secondID).key
+        )
+
+        #expect(savedEntry.photos.count == 2)
+
+        #expect(
+            Set(savedEntry.photos.map(\.id)) ==
+            Set([firstID, secondID])
+        )
+
+        #expect(
+            savedEntry.photos.allSatisfy {
+                $0.entry?.id == entryID
+            }
+        )
+    }
+
     // MARK: - Draft Isolation
 
     @Test
@@ -257,12 +365,18 @@ struct JournalCoverTests {
         )
     }
 
-    @Test
-    func unknownCoverSurvivesUnrelatedEdit() throws {
+    @Test(arguments: [
+        JournalCover.solid(.sage),
+        JournalCover.gradient(.aurora),
+        JournalCover.unknown("gradient.future")
+    ].compactMap { $0.key })
+    func legacyCoverSurvivesUnrelatedEdit(
+        key: String
+    ) throws {
         let entry = JournalEntry(
             title: "Original title",
             bodyText: "Original body",
-            coverKey: "gradient.future"
+            coverKey: key
         )
 
         var draft = JournalEntryFormData(entry: entry)
@@ -272,7 +386,7 @@ struct JournalCoverTests {
         try draft.applyEditableFields(to: entry)
 
         #expect(entry.title == "Updated title")
-        #expect(entry.coverKey == "gradient.future")
+        #expect(entry.coverKey == key)
     }
 
     // MARK: - Editing Conflicts

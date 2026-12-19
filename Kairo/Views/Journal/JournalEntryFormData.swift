@@ -120,7 +120,7 @@ struct JournalEntryFormData {
 
 // MARK: - Save Errors
 
-enum JournalEntrySaveError: LocalizedError,Equatable {
+enum JournalEntrySaveError: LocalizedError, Equatable {
     case invalidForm
     case entryUnavailable
     case entryChanged
