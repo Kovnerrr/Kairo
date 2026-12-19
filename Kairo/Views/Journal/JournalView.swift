@@ -24,7 +24,7 @@ private struct DailyReflectionSheet: Identifiable {
 
 struct JournalView: View {
     // MARK: - Data
-    
+
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.timeZone) private var timeZone
@@ -34,9 +34,9 @@ struct JournalView: View {
         order: .reverse
     )
     private var entries: [JournalEntry]
-    
+
     // MARK: - State
-    
+
     @State private var displayMode: JournalDisplayMode
     @State private var entryToOpen: JournalEntry?
     @State private var isCreateSheetPresented = false
@@ -65,9 +65,9 @@ struct JournalView: View {
         _currentDate = State(initialValue: previewReferenceDate ?? .now)
         self.previewReferenceDate = previewReferenceDate
     }
-    
+
     // MARK: - Memories
-    
+
     private var onThisDayMemories: [JournalEntry] {
         OnThisDayMatcher.memories(
             from: entries,
@@ -75,27 +75,28 @@ struct JournalView: View {
             calendar: .current
         )
     }
-    
+
     // MARK: - Body
-    
+
     var body: some View {
         NavigationStack {
             ZStack {
                 AppTheme.background
                     .ignoresSafeArea()
-                
+
                 AnimatedAppBackground()
+                    .opacity(AppTheme.Journal.backgroundOpacity)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
-                
+
                 VStack(spacing: 0) {
                     displayModePicker
-                    
+
                     Group {
                         switch displayMode {
                         case .entries:
                             entriesContent
-                            
+
                         case .photos:
                             photosContent
                         }
@@ -176,14 +177,14 @@ struct JournalView: View {
                 Button("Delete", role: .destructive) {
                     deleteEntry(entry)
                 }
-                
+
                 Button("Cancel", role: .cancel) { }
             } message: { entry in
                 Text(
                     "Delete “\(entry.title)”? This action cannot be undone."
                 )
             }
-            
+
             .alert(
                 "Couldn't Delete Entry",
                 isPresented: Binding(
@@ -201,7 +202,7 @@ struct JournalView: View {
             } message: {
                 Text(deleteErrorMessage ?? "An unknown error occurred.")
             }
-            
+
             .onAppear {
                 if previewReferenceDate == nil {
                     currentDate = .now
@@ -243,9 +244,9 @@ struct JournalView: View {
             }
         }
     }
-    
+
     // MARK: - Components
-    
+
     private var displayModePicker: some View {
         Picker("Journal display mode", selection: $displayMode) {
             ForEach(JournalDisplayMode.allCases) { mode in
@@ -257,7 +258,7 @@ struct JournalView: View {
         .padding(.horizontal)
         .padding(.vertical, 8)
     }
-    
+
     private var entriesContent: some View {
         let memories = onThisDayMemories
 
@@ -307,15 +308,15 @@ struct JournalView: View {
                 .listRowBackground(Color.clear)
             } else {
                 ForEach(entries) { entry in
-                    NavigationLink {
-                        JournalEntryDetailView(
-                            entry: entry
-                        )
+                    Button {
+                        entryToOpen = entry
                     } label: {
                         JournalEntryCardView(
-                            entry: entry
+                            entry: entry,
+                            showsChevron: true
                         )
                     }
+                    .buttonStyle(.plain)
                     .swipeActions(
                         edge: .trailing,
                         allowsFullSwipe: false
@@ -328,6 +329,14 @@ struct JournalView: View {
                     }
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
+                    .listRowInsets(
+                        EdgeInsets(
+                            top: AppTheme.Journal.cardSpacing / 2,
+                            leading: 20,
+                            bottom: AppTheme.Journal.cardSpacing / 2,
+                            trailing: 20
+                        )
+                    )
                 }
             }
         }
@@ -374,8 +383,8 @@ struct JournalView: View {
             )
 
             reflectionState = reflection == nil
-                ? .absent
-                : .present
+            ? .absent
+            : .present
         } catch {
             reflectionState = .error
         }
@@ -415,7 +424,7 @@ struct JournalView: View {
     }
 
     // MARK: - Actions
-    
+
     private func createEntry(
         from formData: JournalEntryFormData
     ) async throws {
@@ -511,7 +520,7 @@ struct JournalView: View {
 
         isCreateSheetPresented = false
     }
-    
+
     @MainActor
     private func deleteEntry(_ entry: JournalEntry) {
         defer {
@@ -521,7 +530,7 @@ struct JournalView: View {
         guard entry.modelContext != nil,
               !entry.isDeleted else {
             deleteErrorMessage =
-                JournalEntrySaveError.entryUnavailable.localizedDescription
+            JournalEntrySaveError.entryUnavailable.localizedDescription
             return
         }
 
@@ -554,7 +563,7 @@ struct JournalView: View {
             )
         }
     }
-    
+
     private func closeFileSession() {
         guard let sessionID = fileSessionID else {
             return
@@ -573,6 +582,21 @@ struct JournalView: View {
 #Preview("Entries") {
     JournalView()
         .modelContainer(PreviewContainer.container)
+        .font(AppTheme.Typography.body)
+        .tint(AppTheme.accent)
+}
+
+#Preview("Journal - Mixed Covers") {
+    let photoEntry = SampleData.journalEntryWithPhotoCover
+    let entries = SampleData.journalEntries
+
+    return JournalView()
+        .modelContainer(
+            PreviewContainer.make(
+                tasks: [],
+                journalEntries: [photoEntry] + entries
+            )
+        )
         .font(AppTheme.Typography.body)
         .tint(AppTheme.accent)
 }

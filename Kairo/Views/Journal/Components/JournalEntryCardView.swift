@@ -8,19 +8,65 @@
 import SwiftUI
 
 struct JournalEntryCardView: View {
+
+    // MARK: - Environment
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     // MARK: - Properties
     
     let entry: JournalEntry
-    
+    var showsChevron: Bool = false
+
+    // MARK: - Computed Properties
+
+    private var cover: JournalCover {
+        JournalCover(key: entry.coverKey)
+    }
+
+    private var coverPhotoData: Data? {
+        guard case .photo(let id) = cover else {
+            return nil
+        }
+
+        return entry.photos.first {
+            $0.id == id
+        }?.thumbnailData
+    }
+
     // MARK: - Body
     
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(entry.title)
-                .font(AppTheme.Typography.cardTitle)
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            
+        VStack(
+            alignment: .leading,
+            spacing: AppTheme.Journal.contentSpacing
+        ) {
+            if case .photo = cover {
+                JournalCoverBanner(
+                    cover: cover,
+                    photoData: coverPhotoData,
+                    height: AppTheme.Journal.coverHeight
+                )
+            }
+
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(entry.title)
+                    .font(AppTheme.Typography.cardTitle)
+                    .foregroundStyle(.primary)
+                    .lineLimit(
+                        dynamicTypeSize.isAccessibilitySize ? nil : 2
+                    )
+
+                Spacer(minLength: 0)
+
+                if showsChevron {
+                    Image(systemName: "chevron.forward")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+
             Text(
                 entry.entryDate,
                 format: .dateTime
@@ -30,18 +76,27 @@ struct JournalEntryCardView: View {
             )
             .font(AppTheme.Typography.secondary)
             .foregroundStyle(.secondary)
-            
+
             Text(entry.bodyText)
                 .font(AppTheme.Typography.body)
                 .foregroundStyle(.secondary)
-                .lineLimit(3)
+                .lineLimit(
+                    dynamicTypeSize.isAccessibilitySize ? nil : 3
+                )
         }
-        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(AppTheme.Journal.cardPadding)
         .background(AppTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius))
+        .clipShape(
+            RoundedRectangle(
+                cornerRadius: AppTheme.Journal.cardCornerRadius
+            )
+        )
         .overlay {
-            RoundedRectangle(cornerRadius: AppTheme.cardCornerRadius)
-                .stroke(AppTheme.border, lineWidth: 1)
+            RoundedRectangle(
+                cornerRadius: AppTheme.Journal.cardCornerRadius
+            )
+            .strokeBorder(AppTheme.border, lineWidth: 1)
         }
         .contentShape(Rectangle())
     }
@@ -49,11 +104,22 @@ struct JournalEntryCardView: View {
 
 // MARK: - Previews
 
-#Preview("Entry") {
+#Preview("Photo Cover") {
     JournalEntryCardView(
-        entry: SampleData.journalEntries[0]
+        entry: SampleData.journalEntryWithPhotoCover,
+        showsChevron: true
     )
     .padding()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(AppTheme.background)
+}
+
+#Preview("No Cover") {
+    JournalEntryCardView(
+        entry: SampleData.journalEntries[2]
+    )
+    .padding()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(AppTheme.background)
 }
 

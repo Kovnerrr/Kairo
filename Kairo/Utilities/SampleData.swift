@@ -112,6 +112,19 @@ enum SampleData {
         return entry
     }
 
+    // MARK: - Journal Cover Preview Fixtures
+
+    @MainActor
+    static var journalEntryWithPhotoCover: JournalEntry {
+        let entry = journalEntryWithPhotos
+
+        if let photo = entry.photos.first(where: { $0.position == 0 }) {
+            entry.coverKey = JournalCover.photo(photo.id).key
+        }
+
+        return entry
+    }
+
     // MARK: - Preview Image Rendering
 
     @MainActor

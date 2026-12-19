@@ -8,9 +8,9 @@
 import SwiftUI
 
 enum AppTheme {
-    
+
     // MARK: - Colors
-    
+
     static let background = Color("KairoBackground")
     static let surface = Color("KairoSurface")
     static let accent = Color("KairoAccent")
@@ -20,14 +20,24 @@ enum AppTheme {
     static let gradientMiddle = Color("KairoGradientMiddle")
     static let gradientBottom = Color("KairoGradientBottom")
     static let gradientGreen = Color("KairoGradientGreen")
-    
-    
+
+    // MARK: - Journal
+
+    enum Journal {
+        static let cardPadding: CGFloat = 16
+        static let cardSpacing: CGFloat = 12
+        static let cardCornerRadius: CGFloat = 12
+        static let contentSpacing: CGFloat = 8
+        static let coverHeight: CGFloat = 120
+        static let backgroundOpacity: Double = 0.60
+    }
+
     // MARK: - Layout
-    
+
     static let cardCornerRadius: CGFloat = 8
     
     // MARK: - Typography
-    
+
     enum Typography {
         private static let regularFontName = "Comfortaa-Regular"
         private static let mediumFontName = "Comfortaa-Medium"

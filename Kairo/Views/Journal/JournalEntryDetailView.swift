@@ -11,22 +11,22 @@ import QuickLook
 
 struct JournalEntryDetailView: View {
     // MARK: - Properties
-    
+
     let entry: JournalEntry
-    
+
     // MARK: - Environment
-    
+
     @Environment(\.modelContext) private var modelContext
-    
+
     // MARK: - State
-    
+
     @State private var isEditSheetPresented = false
     @State private var selectedPhotoID: SelectedJournalPhoto?
     @State private var fileStorage: JournalFileStorage
     @State private var fileSessionID: UUID?
     @State private var selectedDocumentURL: URL?
     @State private var documentPreviewError: String?
-    
+
     // MARK: - Initialization
 
     init(
@@ -36,39 +36,62 @@ struct JournalEntryDetailView: View {
         self.entry = entry
         _fileStorage = State(initialValue: fileStorage)
     }
-    
+
     // MARK: - Computed Properties
-    
+
     private var sortedPhotos: [JournalPhoto] {
         entry.photos.sorted {
             $0.position < $1.position
         }
     }
-    
+
     private var sortedFiles: [JournalFile] {
         entry.files.sorted {
             $0.position < $1.position
         }
     }
-    
+
+    private var cover: JournalCover {
+        JournalCover(key: entry.coverKey)
+    }
+    private var coverPhotoData: Data? {
+        guard case .photo(let id) = cover else {
+            return nil
+        }
+
+        return entry.photos.first {
+            $0.id == id
+        }?.imageData
+    }
+
     // MARK: - Body
-    
+
     var body: some View {
         ZStack {
             AppTheme.background
                 .ignoresSafeArea()
-            
+
             AnimatedAppBackground()
+                .opacity(AppTheme.Journal.backgroundOpacity)
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
-            
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+
+                    if case .photo = cover {
+                        JournalCoverBanner(
+                            cover: cover,
+                            photoData: coverPhotoData,
+                            height: 220
+                        )
+                    }
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text(entry.title)
                             .font(AppTheme.Typography.detailTitle)
                             .foregroundStyle(.primary)
-                        
+
                         Text(
                             entry.entryDate,
                             format: .dateTime
@@ -79,9 +102,10 @@ struct JournalEntryDetailView: View {
                         .font(AppTheme.Typography.secondary)
                         .foregroundStyle(.secondary)
                     }
-                    
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
                     Divider()
-                    
+
                     if !sortedPhotos.isEmpty {
                         ScrollView(.horizontal) {
                             HStack(spacing: 12) {
@@ -104,7 +128,7 @@ struct JournalEntryDetailView: View {
                                             } else {
                                                 ZStack {
                                                     AppTheme.surface
-                                                    
+
                                                     Image(
                                                         systemName: "photo.badge.exclamationmark"
                                                     )
@@ -131,15 +155,15 @@ struct JournalEntryDetailView: View {
                         }
                         .scrollIndicators(.hidden)
                     }
-                    
+
                     // MARK: Documents
-                    
+
                     if !sortedFiles.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            
+
                             Text("Documents")
                                 .font(.headline)
-                            
+
                             ForEach(sortedFiles, id: \.id) { file in
                                 Button {
                                     openDocument(file)
@@ -147,11 +171,11 @@ struct JournalEntryDetailView: View {
                                     HStack(spacing: 12) {
                                         Image(systemName: "doc.text")
                                             .foregroundStyle(AppTheme.accent)
-                                        
+
                                         VStack(alignment: .leading, spacing: 4) {
                                             Text(file.displayName)
                                                 .lineLimit(2)
-                                            
+
                                             Text(
                                                 ByteCountFormatter.string(
                                                     fromByteCount: file.fileSize,
@@ -161,9 +185,9 @@ struct JournalEntryDetailView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         }
-                                        
+
                                         Spacer()
-                                        
+
                                         Image(systemName: "chevron.right")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -176,7 +200,7 @@ struct JournalEntryDetailView: View {
                             }
                         }
                     }
-                    
+
                     Text(entry.bodyText)
                         .font(AppTheme.Typography.body)
                         .foregroundStyle(.primary)
@@ -212,14 +236,14 @@ struct JournalEntryDetailView: View {
                 try await updateEntry(from: formData)
             }
         }
-        
+
         .fullScreenCover(item: $selectedPhotoID) { selection in
             JournalPhotoViewer(
                 photos: sortedPhotos,
                 selectedPhotoID: selection.id
             )
         }
-        
+
         .quickLookPreview($selectedDocumentURL)
         .alert(
             "Couldn't Open Document",
@@ -243,9 +267,9 @@ struct JournalEntryDetailView: View {
             )
         }
     }
-    
+
     // MARK: - Actions
-    
+
     private func openDocument(_ file: JournalFile) {
         Task { @MainActor in
             do {
@@ -264,7 +288,7 @@ struct JournalEntryDetailView: View {
             }
         }
     }
-    
+
     private func updateEntry(
         from formData: JournalEntryFormData
     ) async throws {
@@ -412,7 +436,7 @@ struct JournalEntryDetailView: View {
 
         isEditSheetPresented = false
     }
-    
+
     private func closeFileSession() {
         guard let sessionID = fileSessionID else {
             return
@@ -434,13 +458,14 @@ private struct SelectedJournalPhoto: Identifiable {
 
 // MARK: - Previews
 
-#Preview("Entry") {
-    let entry = SampleData.journalEntries[0]
+#Preview("Photo Cover") {
+    let entry = SampleData.journalEntryWithPhotoCover
+
     let container = PreviewContainer.make(
         tasks: [],
         journalEntries: [entry]
     )
-    
+
     return NavigationStack {
         JournalEntryDetailView(entry: entry)
     }
@@ -451,12 +476,12 @@ private struct SelectedJournalPhoto: Identifiable {
 
 #Preview("Entry · With Photos") {
     let entry = SampleData.journalEntryWithPhotos
-    
+
     let container = PreviewContainer.make(
         tasks: [],
         journalEntries: [entry]
     )
-    
+
     return NavigationStack {
         JournalEntryDetailView(entry: entry)
     }
@@ -471,16 +496,16 @@ private struct SelectedJournalPhoto: Identifiable {
         bodyText: """
         Today I reviewed the calendar and the task cards.
         I want the screens to feel consistent and remain easy to read.
-        
+
         Tomorrow I will continue learning and review the changes carefully.
         """
     )
-    
+
     let container = PreviewContainer.make(
         tasks: [],
         journalEntries: [entry]
     )
-    
+
     return NavigationStack {
         JournalEntryDetailView(entry: entry)
     }

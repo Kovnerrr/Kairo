@@ -52,7 +52,29 @@ struct JournalEntryFormView: View {
     private var remainingPhotoSlots: Int {
         max(0, maxPhotoCount - formData.photos.count)
     }
-    
+
+    private var selectedCoverPhotoData: Data? {
+        guard case .photo(let id) = formData.cover else {
+            return nil
+        }
+
+        return formData.photos.first {
+            $0.id == id
+        }?.thumbnailData
+    }
+
+    private var hasPhotoCover: Bool {
+        guard let data = selectedCoverPhotoData else {
+            return false
+        }
+
+        return UIImage(data: data) != nil
+    }
+
+    private var coverTitle: String {
+        hasPhotoCover ? "Photo" : "No Cover"
+    }
+
     // MARK: - Initialization
     
     init(
@@ -101,7 +123,49 @@ struct JournalEntryFormView: View {
                         )
                     }
                     .listRowBackground(AppTheme.surface)
-                    
+
+                    // MARK: Cover Section
+
+                    Section {
+                        NavigationLink {
+                            JournalCoverPickerView(
+                                cover: $formData.cover,
+                                photos: $formData.photos,
+                                maxPhotoCount: maxPhotoCount
+                            )
+                        } label: {
+                            HStack(spacing: 12) {
+                                Label(
+                                    "Cover",
+                                    systemImage: "photo.artframe"
+                                )
+
+                                Spacer()
+
+                                if hasPhotoCover {
+                                    JournalCoverBanner(
+                                        cover: formData.cover,
+                                        photoData: selectedCoverPhotoData,
+                                        height: 32
+                                    )
+                                    .frame(width: 48)
+                                }
+
+                                Text(coverTitle)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(
+                            isImportingPhotos ||
+                            isImportingFile ||
+                            isSaving
+                        )
+                        .accessibilityLabel("Cover")
+                        .accessibilityValue(coverTitle)
+                        .accessibilityIdentifier("journal.cover.open")
+                    }
+                    .listRowBackground(AppTheme.surface)
+
                     // MARK: Notes Section
                     
                     Section("Notes") {
