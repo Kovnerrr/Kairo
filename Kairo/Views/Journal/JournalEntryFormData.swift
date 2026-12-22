@@ -9,7 +9,7 @@ import Foundation
 
 struct JournalEntryFormData {
     // MARK: - Stored Properties
-    
+
     var title: String
     var bodyText: String
     var entryDate: Date
@@ -17,16 +17,31 @@ struct JournalEntryFormData {
     var cover: JournalCover = .none
     var photos: [JournalPhotoDraft] = []
     var files: [JournalFileDraft] = []
-    
+
     // MARK: - Computed Properties
-    
+
+    var documentCount: Int {
+        files.filter { $0.attachmentKind == .document }.count
+    }
+
+    var audioCount: Int {
+        files.filter { $0.attachmentKind == .audio }.count
+    }
+
     var isValid: Bool {
         !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-        photos.count <= 5 &&
-        files.count <= 3 &&
+        photos.count <= JournalAttachmentLimits.maxPhotos &&
+        documentCount <= JournalAttachmentLimits.maxDocuments &&
+        audioCount <= JournalAttachmentLimits.maxAudioRecordings &&
         Set(photos.map(\.id)).count == photos.count &&
-        Set(files.map(\.id)).count == files.count
+        Set(files.map(\.id)).count == files.count &&
+        !files.contains { file in
+            if case .imported = file {
+                return file.attachmentKind == .unknown
+            }
+            return false
+        }
     }
 
     var resolvedCoverKey: String? {
@@ -39,14 +54,14 @@ struct JournalEntryFormData {
     }
 
     // MARK: - Initialization
-    
+
     init(title: String = "", bodyText: String = "", entryDate: Date = .now) {
         self.title = title
         self.bodyText = bodyText
         self.entryDate = entryDate
         self.originalUpdatedAt = nil
     }
-    
+
     init(entry: JournalEntry) {
         self.title = entry.title
         self.bodyText = entry.bodyText
@@ -64,8 +79,8 @@ struct JournalEntryFormData {
                     source: .existing
                 )
             }
-        
-        // Load existing documents.
+
+        // Load existing file attachments.
         self.files = entry.files
             .sorted { $0.position < $1.position }
             .map { file in

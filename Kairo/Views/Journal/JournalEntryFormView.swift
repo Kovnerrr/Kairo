@@ -39,9 +39,9 @@ struct JournalEntryFormView: View {
     
     // MARK: - Configuration
     
-    private let maxPhotoCount = 5
-    private let maxFileCount = 3
-    
+    private let maxPhotoCount = JournalAttachmentLimits.maxPhotos
+    private let maxDocumentCount = JournalAttachmentLimits.maxDocuments
+
     // MARK: - Properties
     
     let navigationTitle: String
@@ -223,7 +223,11 @@ struct JournalEntryFormView: View {
                     // MARK: Documents Section
                     
                     Section("Documents") {
-                        ForEach(formData.files) { draft in
+                        ForEach(
+                            formData.files.filter {
+                                $0.attachmentKind != .audio
+                            }
+                        ) { draft in
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.text")
                                     .foregroundStyle(AppTheme.accent)
@@ -258,8 +262,8 @@ struct JournalEntryFormView: View {
                             }
                         }
                         
-                        if formData.files.count < maxFileCount && !isImportingFile {
-                            
+                        if formData.documentCount < maxDocumentCount && !isImportingFile {
+
                             Button {
                                 isFilePickerPresented = true
                             } label: {
@@ -276,7 +280,7 @@ struct JournalEntryFormView: View {
                         }
                         
                         Text(
-                            "\(formData.files.count) of \(maxFileCount) documents"
+                            "\(formData.documentCount) of \(maxDocumentCount) documents"
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -451,7 +455,7 @@ struct JournalEntryFormView: View {
         guard isPresented,
               !isImportingFile,
               !isSaving,
-              formData.files.count < maxFileCount,
+              formData.documentCount < maxDocumentCount,
               let fileStorage else {
             return
         }
@@ -504,7 +508,7 @@ struct JournalEntryFormView: View {
                     throw CancellationError()
                 }
 
-                guard formData.files.count < maxFileCount else {
+                guard formData.documentCount < maxDocumentCount else {
                     return
                 }
 

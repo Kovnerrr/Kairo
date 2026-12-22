@@ -6,6 +6,8 @@
 //
 
 import Foundation
+import AVFoundation
+import AudioToolbox
 import CoreGraphics
 import UniformTypeIdentifiers
 import Dispatch
@@ -13,14 +15,11 @@ import OSLog
 
 actor JournalFileStorage {
     
-    // MARK: - Configuration
-    
-    private let maximumFileSize: Int64 = 10_000_000
-    
     // MARK: - Properties
     
     private let fileManager: FileManager
     private let documentsDirectory: URL
+    private let audioDirectory: URL
     private let stagingDirectory: URL
     enum ImportSource: Sendable {
         case filesPicker(URL)
@@ -29,6 +28,8 @@ actor JournalFileStorage {
 
     private struct SessionState: Sendable {
         var activeImports = 0
+        var activeRecordingID: UUID? = nil
+        var finalizingRecordingID: UUID? = nil
         var isClosing = false
     }
 
@@ -85,6 +86,12 @@ actor JournalFileStorage {
                 directoryHint: .isDirectory
             )
 
+        self.audioDirectory = applicationSupport
+            .appending(
+                path: "JournalFiles/Audio",
+                directoryHint: .isDirectory
+            )
+
         self.stagingDirectory = temporaryDirectory
             .appending(
                 path: "KairoJournalFileStaging",
@@ -99,13 +106,18 @@ actor JournalFileStorage {
             at: documentsDirectory,
             withIntermediateDirectories: true
         )
-        
+
+        try fileManager.createDirectory(
+            at: audioDirectory,
+            withIntermediateDirectories: true
+        )
+
         try fileManager.createDirectory(
             at: stagingDirectory,
             withIntermediateDirectories: true
         )
     }
-    
+
     // MARK: - Form Sessions
 
     func createSession() throws -> UUID {
@@ -173,12 +185,163 @@ actor JournalFileStorage {
     private func removeClosedSessionIfIdle(_ id: UUID) throws {
         guard let state = sessions[id],
               state.isClosing,
-              state.activeImports == 0 else {
+              state.activeImports == 0,
+              state.activeRecordingID == nil else {
             return
         }
 
         try removeIfPresent(sessionDirectory(for: id), using: fileManager)
         sessions[id] = nil
+    }
+
+    // MARK: - Audio Recording Lifecycle
+
+    func beginAudioRecording(
+        sessionID: UUID
+    ) throws -> (recordingID: UUID, url: URL) {
+
+        guard let state = sessions[sessionID],
+              !state.isClosing else {
+            throw JournalFileStorageError.sessionUnavailable
+        }
+
+        guard state.activeRecordingID == nil,
+              state.finalizingRecordingID == nil else {
+            throw JournalFileStorageError.recordingAlreadyActive
+        }
+
+        let recordingID = UUID()
+
+        let url = recordingURL(
+            sessionID: sessionID,
+            recordingID: recordingID
+        )
+
+        guard !fileManager.fileExists(atPath: url.path) else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+
+        sessions[sessionID]?.activeRecordingID = recordingID
+
+        return (recordingID, url)
+    }
+
+    func finishAudioRecording(
+        sessionID: UUID,
+        recordingID: UUID
+    ) async throws -> ImportedJournalFile {
+
+        guard sessions[sessionID]?.activeRecordingID == recordingID else {
+            throw JournalFileStorageError.recordingUnavailable
+        }
+
+        let url = recordingURL(
+            sessionID: sessionID,
+            recordingID: recordingID
+        )
+
+        // Protect the session during asynchronous audio validation.
+        sessions[sessionID]?.activeImports += 1
+        sessions[sessionID]?.activeRecordingID = nil
+        sessions[sessionID]?.finalizingRecordingID = recordingID
+
+        defer {
+            sessions[sessionID]?.finalizingRecordingID = nil
+            finishImport(sessionID: sessionID)
+        }
+
+        do {
+            try Task.checkCancellation()
+
+            guard sessions[sessionID]?.isClosing == false else {
+                throw JournalFileStorageError.sessionUnavailable
+            }
+
+            // Perform audio validation on the background queue.
+            let size: Int64 = try await withCheckedThrowingContinuation {
+                continuation in
+
+                ioQueue.async {
+                    continuation.resume(
+                        with: Result {
+                            try self.validateAudioFile(at: url)
+                        }
+                    )
+                }
+            }
+
+            // Verify cancellation and session state after validation.
+            try Task.checkCancellation()
+
+            guard sessions[sessionID]?.isClosing == false else {
+                throw JournalFileStorageError.sessionUnavailable
+            }
+
+            // Return the validated recording as a staged attachment.
+            return ImportedJournalFile(
+                id: recordingID,
+                displayName: "Voice Recording.m4a",
+                temporaryURL: url,
+                contentTypeIdentifier: UTType.mpeg4Audio.identifier,
+                fileSize: size,
+                formSessionID: sessionID
+            )
+
+        } catch {
+            // Remove an invalid or cancelled recording.
+            discardCopy(
+                at: url,
+                using: fileManager
+            )
+
+            throw error
+        }
+    }
+
+    func cancelAudioRecording(
+        sessionID: UUID,
+        recordingID: UUID
+    ) throws {
+
+        guard sessions[sessionID]?.activeRecordingID == recordingID else {
+            throw JournalFileStorageError.recordingUnavailable
+        }
+
+        let url = recordingURL(
+            sessionID: sessionID,
+            recordingID: recordingID
+        )
+
+        // Release the recording state even if file removal fails.
+        sessions[sessionID]?.activeRecordingID = nil
+
+        do {
+            try removeIfPresent(
+                url,
+                using: fileManager
+            )
+        } catch {
+            if sessions[sessionID]?.isClosing == true {
+                closeSession(id: sessionID)
+            }
+
+            throw error
+        }
+
+        try removeClosedSessionIfIdle(sessionID)
+    }
+
+    private func recordingURL(
+        sessionID: UUID,
+        recordingID: UUID
+    ) -> URL {
+
+        sessionDirectory(for: sessionID)
+            .appending(
+                path: recordingID.uuidString,
+                directoryHint: .notDirectory
+            )
+            .appendingPathExtension("m4a")
     }
 
     // MARK: - File Cleanup
@@ -210,7 +373,8 @@ actor JournalFileStorage {
     // MARK: - File Validation
     
     private nonisolated func validateFileSize(
-        at url: URL
+        at url: URL,
+        maximumSize: Int64 = JournalAttachmentLimits.maxDocumentBytes
     ) throws -> Int64 {
         let values = try url.resourceValues(
             forKeys: [
@@ -219,29 +383,29 @@ actor JournalFileStorage {
                 .fileSizeKey
             ]
         )
-        
+
         guard values.isRegularFile == true,
               values.isSymbolicLink != true else {
             throw JournalFileStorageError.fileUnavailable
         }
-        
+
         guard let size = values.fileSize else {
             throw JournalFileStorageError.fileUnavailable
         }
-        
+
         let fileSize = Int64(size)
-        
+
         guard fileSize > 0 else {
             throw JournalFileStorageError.emptyFile
         }
-        
-        guard fileSize <= maximumFileSize else {
+
+        guard fileSize <= maximumSize else {
             throw JournalFileStorageError.fileTooLarge
         }
-        
+
         return fileSize
     }
-    
+
     private nonisolated func validateDocument(
         at url: URL,
         contentType: UTType
@@ -269,7 +433,132 @@ actor JournalFileStorage {
             throw JournalFileStorageError.unsupportedType
         }
     }
-    
+
+    private nonisolated func validateAudioFile(
+        at url: URL
+    ) throws -> Int64 {
+
+        guard url.pathExtension.lowercased() == "m4a" else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        // Validate the file size using audio-specific limits.
+        let fileSize: Int64
+
+        do {
+            fileSize = try validateFileSize(
+                at: url,
+                maximumSize: JournalAttachmentLimits.maxAudioBytes
+            )
+        } catch JournalFileStorageError.fileTooLarge {
+            throw JournalFileStorageError.audioFileTooLarge
+        }
+
+        // Inspect the actual container and encoded audio format.
+        var audioFileID: AudioFileID?
+
+        let status = AudioFileOpenURL(
+            url as CFURL,
+            .readPermission,
+            0,
+            &audioFileID
+        )
+
+        guard status == noErr,
+              let audioFileID else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        defer {
+            AudioFileClose(audioFileID)
+        }
+
+        var fileType: AudioFileTypeID = 0
+
+        var propertySize = UInt32(
+            MemoryLayout<AudioFileTypeID>.size
+        )
+
+        guard AudioFileGetProperty(
+            audioFileID,
+            kAudioFilePropertyFileFormat,
+            &propertySize,
+            &fileType
+        ) == noErr,
+              fileType == kAudioFileM4AType else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        // Open the audio file for reading.
+        let audioFile: AVAudioFile
+
+        do {
+            audioFile = try AVAudioFile(forReading: url)
+        } catch {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        // Verify the encoded audio format.
+        let format = audioFile.fileFormat
+
+        guard format.streamDescription.pointee.mFormatID
+                == kAudioFormatMPEG4AAC,
+              format.sampleRate.isFinite,
+              format.sampleRate > 0,
+              format.channelCount > 0,
+              audioFile.length > 0 else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        // Calculate the recording duration in seconds.
+        let duration = Double(audioFile.length) / format.sampleRate
+
+        guard duration.isFinite,
+              duration >= JournalAttachmentLimits.minAudioDuration,
+              duration <= JournalAttachmentLimits.maxAudioDuration else {
+            throw JournalFileStorageError.invalidAudioDuration
+        }
+
+        // Verify that at least one audio frame can be decoded.
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: audioFile.processingFormat,
+            frameCapacity: 1024
+        ) else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        do {
+            try audioFile.read(into: buffer)
+        } catch {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        guard buffer.frameLength > 0 else {
+            throw JournalFileStorageError.invalidAudio
+        }
+
+        return fileSize
+    }
+
+    private nonisolated func validateAttachment(
+        at url: URL,
+        contentType: UTType
+    ) throws -> Int64 {
+
+        if contentType == .mpeg4Audio {
+            return try validateAudioFile(at: url)
+        }
+
+        let size = try validateFileSize(at: url)
+
+        try validateDocument(
+            at: url,
+            contentType: contentType
+        )
+
+        return size
+    }
+
     // MARK: - File Import
     
     func importFile(
@@ -366,19 +655,26 @@ actor JournalFileStorage {
         )
 
         let sourceURL = importedFile.temporaryURL.standardizedFileURL
+        let ext = sourceURL.pathExtension.lowercased()
 
         guard sourceURL.deletingLastPathComponent().standardizedFileURL
                 == sessionURL.standardizedFileURL,
               sourceURL.deletingPathExtension().lastPathComponent
                 == importedFile.id.uuidString,
-              ["pdf", "txt"].contains(sourceURL.pathExtension.lowercased()) else {
+              ["pdf", "txt", "m4a"].contains(ext),
+              sessions[importedFile.formSessionID]?.activeRecordingID
+                  != importedFile.id,
+              sessions[importedFile.formSessionID]?.finalizingRecordingID
+                  != importedFile.id else {
             throw JournalFileStorageError.fileUnavailable
         }
 
         // Prepare the permanent storage directory.
         try prepareDirectories()
 
-        let directory = documentsDirectory
+        let directory = ext == "m4a"
+            ? audioDirectory
+            : documentsDirectory
 
         // Perform blocking file operations on a background queue.
         let prepared: PreparedJournalFile =
@@ -441,7 +737,7 @@ actor JournalFileStorage {
                 )
             } catch {
                 logger.error(
-                    "Could not remove a journal document: \((error as NSError).code)"
+                    "Could not remove a journal attachment: \((error as NSError).code)"
                 )
             }
         }
@@ -458,85 +754,86 @@ actor JournalFileStorage {
 
     // MARK: - Permanent File URL Validation
 
+    private func validatedStoredExtension(
+        _ storedFileName: String
+    ) throws -> String {
+
+        let name = storedFileName as NSString
+        let ext = name.pathExtension
+
+        guard storedFileName == name.lastPathComponent,
+              let id = UUID(uuidString: name.deletingPathExtension),
+              !ext.isEmpty,
+              ext.utf8.count <= 16,
+              ext.utf8.allSatisfy({
+                  (97...122).contains($0) ||
+                  (48...57).contains($0)
+              }),
+              storedFileName == id.uuidString + "." + ext else {
+            throw JournalFileStorageError.invalidStoredFileName
+        }
+
+        return ext
+    }
+
     private func validatedPermanentFileURL(
         storedFileName: String
     ) throws -> URL {
 
-        let name = storedFileName as NSString
+        let ext = try validatedStoredExtension(storedFileName)
 
-        let extensionName = name.pathExtension.lowercased()
-        let stem = name.deletingPathExtension
+        let directory: URL
 
-        guard storedFileName == name.lastPathComponent,
-              ["pdf", "txt"].contains(extensionName),
-              let id = UUID(uuidString: stem),
-              storedFileName == id.uuidString + "." + extensionName else {
+        switch ext {
+        case "pdf", "txt":
+            directory = documentsDirectory
 
-            throw JournalFileStorageError.invalidStoredFileName
+        case "m4a":
+            directory = audioDirectory
+
+        default:
+            throw JournalFileStorageError.unsupportedType
         }
 
-        return documentsDirectory.appending(
+        return directory.appending(
             path: storedFileName,
             directoryHint: .notDirectory
         )
     }
-    
+
     // MARK: - Launch Recovery
 
-    /// Call once at launch, before any form can import or save documents.
+    /// Call once at launch, before any form can import or save attachments.
     func recoverAtLaunch(
         referencedFileNames: Set<String>
     ) throws {
+
         guard sessions.isEmpty else {
             throw JournalFileStorageError.sessionUnavailable
         }
 
-        // Do not clean permanent storage using malformed metadata.
+        // Validate every reference before performing destructive cleanup.
         for name in referencedFileNames {
-            _ = try validatedPermanentFileURL(
-                storedFileName: name
-            )
+            _ = try validatedStoredExtension(name)
         }
 
         try prepareDirectories()
 
-        let documentURLs = try fileManager.contentsOfDirectory(
-            at: documentsDirectory,
-            includingPropertiesForKeys: [
-                .isRegularFileKey,
-                .isSymbolicLinkKey
-            ]
+        // Recover permanent document attachments.
+        try recoverPermanentDirectory(
+            documentsDirectory,
+            allowedExtensions: ["pdf", "txt"],
+            referencedFileNames: referencedFileNames
         )
 
-        for url in documentURLs {
-            let name = url.lastPathComponent
+        // Recover permanent audio attachments.
+        try recoverPermanentDirectory(
+            audioDirectory,
+            allowedExtensions: ["m4a"],
+            referencedFileNames: referencedFileNames
+        )
 
-            guard !referencedFileNames.contains(name) else {
-                continue
-            }
-
-            // Ignore files not matching Kairo's document naming format.
-            guard (try? validatedPermanentFileURL(
-                storedFileName: name
-            )) != nil else {
-                continue
-            }
-
-            let values = try url.resourceValues(
-                forKeys: [
-                    .isRegularFileKey,
-                    .isSymbolicLinkKey
-                ]
-            )
-
-            guard values.isRegularFile == true,
-                  values.isSymbolicLink != true else {
-                continue
-            }
-
-            try removeIfPresent(url, using: fileManager)
-        }
-
+        // Remove abandoned staging sessions.
         let sessionURLs = try fileManager.contentsOfDirectory(
             at: stagingDirectory,
             includingPropertiesForKeys: [
@@ -565,10 +862,57 @@ actor JournalFileStorage {
                 continue
             }
 
-            try removeIfPresent(url, using: fileManager)
+            try removeIfPresent(
+                url,
+                using: fileManager
+            )
         }
     }
-    
+
+    private func recoverPermanentDirectory(
+        _ directory: URL,
+        allowedExtensions: Set<String>,
+        referencedFileNames: Set<String>
+    ) throws {
+
+        let urls = try fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [
+                .isRegularFileKey,
+                .isSymbolicLinkKey
+            ]
+        )
+
+        for url in urls {
+            let name = url.lastPathComponent
+
+            // Preserve referenced and unsupported files.
+            guard !referencedFileNames.contains(name),
+                  let ext = try? validatedStoredExtension(name),
+                  allowedExtensions.contains(ext) else {
+                continue
+            }
+
+            let values = try url.resourceValues(
+                forKeys: [
+                    .isRegularFileKey,
+                    .isSymbolicLinkKey
+                ]
+            )
+
+            // Never follow symbolic links during recovery.
+            guard values.isRegularFile == true,
+                  values.isSymbolicLink != true else {
+                continue
+            }
+
+            try removeIfPresent(
+                url,
+                using: fileManager
+            )
+        }
+    }
+
     // MARK: - Blocking File Operations
 
     private nonisolated func copyToPermanentStorage(
@@ -582,7 +926,7 @@ actor JournalFileStorage {
         let source = importedFile.temporaryURL
         let ext = source.pathExtension.lowercased()
 
-        // Determine the supported document type.
+        // Determine the supported attachment type.
         let contentType: UTType
 
         switch ext {
@@ -592,12 +936,16 @@ actor JournalFileStorage {
         case "txt":
             contentType = .plainText
 
+        case "m4a":
+            contentType = .mpeg4Audio
+
         default:
             throw JournalFileStorageError.unsupportedType
         }
 
         // Verify that the declared type matches the extension.
-        guard importedFile.contentTypeIdentifier == contentType.identifier else {
+        guard importedFile.contentTypeIdentifier
+                == contentType.identifier else {
             throw JournalFileStorageError.unsupportedType
         }
 
@@ -612,20 +960,18 @@ actor JournalFileStorage {
         var copyStarted = false
 
         do {
-            // Validate the staged source document.
-            _ = try validateFileSize(at: source)
-
-            try validateDocument(
+            // Validate the staged attachment.
+            _ = try validateAttachment(
                 at: source,
                 contentType: contentType
             )
 
-            // Prevent overwriting an existing document.
+            // Prevent overwriting an existing attachment.
             guard !manager.fileExists(atPath: destination.path) else {
                 throw CocoaError(.fileWriteFileExists)
             }
 
-            // Copy the document.
+            // Copy the attachment.
             copyStarted = true
 
             try manager.copyItem(
@@ -634,14 +980,12 @@ actor JournalFileStorage {
             )
 
             // Validate the permanent copy.
-            let size = try validateFileSize(at: destination)
-
-            try validateDocument(
+            let size = try validateAttachment(
                 at: destination,
                 contentType: contentType
             )
 
-            // Return the prepared document metadata.
+            // Return the prepared attachment metadata.
             return PreparedJournalFile(
                 id: importedFile.id,
                 displayName: importedFile.displayName,
@@ -663,7 +1007,7 @@ actor JournalFileStorage {
             throw error
         }
     }
-    
+
     private nonisolated func copyToStaging(
         from source: ImportSource,
         directory: URL,

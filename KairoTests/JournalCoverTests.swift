@@ -366,10 +366,10 @@ struct JournalCoverTests {
     }
 
     @Test(arguments: [
-        JournalCover.solid(.sage),
-        JournalCover.gradient(.aurora),
-        JournalCover.unknown("gradient.future")
-    ].compactMap { $0.key })
+        "solid.sage",
+        "gradient.aurora",
+        "gradient.future"
+    ])
     func legacyCoverSurvivesUnrelatedEdit(
         key: String
     ) throws {

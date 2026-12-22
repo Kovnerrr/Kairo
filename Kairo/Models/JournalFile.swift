@@ -25,7 +25,13 @@ final class JournalFile {
     // MARK: - Relationships
     
     var entry: JournalEntry?
-    
+
+    // MARK: - Computed Properties
+
+    var attachmentKind: JournalAttachmentKind {
+        JournalAttachmentKind(contentTypeIdentifier: contentTypeIdentifier)
+    }
+
     // MARK: - Initialization
     
     init(
