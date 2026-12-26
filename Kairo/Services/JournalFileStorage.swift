@@ -30,6 +30,7 @@ actor JournalFileStorage {
         var activeImports = 0
         var activeRecordingID: UUID? = nil
         var finalizingRecordingID: UUID? = nil
+        var preparingFileIDs: Set<UUID> = []
         var isClosing = false
     }
 
@@ -331,6 +332,37 @@ actor JournalFileStorage {
         try removeClosedSessionIfIdle(sessionID)
     }
 
+    /// Discard a completed recording that has not been handed to the form.
+    func discardCompletedRecording(
+        _ recording: ImportedJournalFile
+    ) throws {
+        let sessionID = recording.formSessionID
+
+        guard let state = sessions[sessionID] else {
+            return
+        }
+
+        let url = recordingURL(
+            sessionID: sessionID,
+            recordingID: recording.id
+        )
+
+        guard recording.contentTypeIdentifier
+                == UTType.mpeg4Audio.identifier,
+              recording.temporaryURL.standardizedFileURL
+                == url.standardizedFileURL,
+              state.activeRecordingID != recording.id,
+              state.finalizingRecordingID != recording.id,
+              !state.preparingFileIDs.contains(recording.id) else {
+            throw JournalFileStorageError.fileUnavailable
+        }
+
+        try removeIfPresent(
+            url,
+            using: fileManager
+        )
+    }
+
     private func recordingURL(
         sessionID: UUID,
         recordingID: UUID
@@ -342,6 +374,137 @@ actor JournalFileStorage {
                 directoryHint: .notDirectory
             )
             .appendingPathExtension("m4a")
+    }
+
+    // MARK: - Audio Playback
+
+    func playbackData(
+        for file: JournalFileDraft
+    ) async throws -> Data {
+
+        try Task.checkCancellation()
+
+        switch file {
+
+        case .existing(
+            _,
+            _,
+            let storedFileName,
+            let contentTypeIdentifier,
+            _
+        ):
+
+            let kind = JournalAttachmentKind(
+                contentTypeIdentifier: contentTypeIdentifier
+            )
+
+            guard kind == .audio else {
+                throw JournalFileStorageError.unsupportedType
+            }
+
+            // Resolve the permanent URL using existing validation.
+            let url = try validatedPermanentFileURL(
+                storedFileName: storedFileName
+            )
+
+            guard url.pathExtension == "m4a" else {
+                throw JournalFileStorageError.unsupportedType
+            }
+
+            return try await loadPlaybackData(
+                from: url
+            )
+
+        case .imported(let recording):
+
+            let sessionID = recording.formSessionID
+
+            guard let state = sessions[sessionID],
+                  !state.isClosing else {
+                throw JournalFileStorageError.sessionUnavailable
+            }
+
+            let kind = JournalAttachmentKind(
+                contentTypeIdentifier: recording.contentTypeIdentifier
+            )
+
+            guard kind == .audio else {
+                throw JournalFileStorageError.unsupportedType
+            }
+
+            // Reconstruct the expected URL instead of trusting
+            // a caller-provided temporary file path.
+            let expectedURL = recordingURL(
+                sessionID: sessionID,
+                recordingID: recording.id
+            )
+
+            guard recording.temporaryURL.standardizedFileURL
+                    == expectedURL.standardizedFileURL,
+                  state.activeRecordingID != recording.id,
+                  state.finalizingRecordingID != recording.id else {
+                throw JournalFileStorageError.fileUnavailable
+            }
+
+            // Keep the staging session alive during file reading.
+            try beginImport(sessionID: sessionID)
+
+            defer {
+                finishImport(sessionID: sessionID)
+            }
+
+            let data = try await loadPlaybackData(
+                from: expectedURL
+            )
+
+            try Task.checkCancellation()
+
+            guard sessions[sessionID]?.isClosing == false else {
+                throw JournalFileStorageError.sessionUnavailable
+            }
+
+            return data
+        }
+    }
+
+    private func loadPlaybackData(
+        from url: URL
+    ) async throws -> Data {
+
+        try Task.checkCancellation()
+
+        let data: Data = try await withCheckedThrowingContinuation {
+            continuation in
+
+            ioQueue.async {
+
+                continuation.resume(
+                    with: Result {
+
+                        // Reuse the existing AAC and M4A validation.
+                        let validatedSize = try self.validateAudioFile(
+                            at: url
+                        )
+
+                        let data = try Data(
+                            contentsOf: url
+                        )
+
+                        guard Int64(data.count) == validatedSize,
+                              Int64(data.count)
+                                <= JournalAttachmentLimits.maxAudioBytes else {
+                            throw JournalFileStorageError.invalidAudio
+                        }
+
+                        return data
+                    }
+                )
+            }
+        }
+
+        try Task.checkCancellation()
+
+        return data
     }
 
     // MARK: - File Cleanup
@@ -563,15 +726,30 @@ actor JournalFileStorage {
     
     func importFile(
         from source: ImportSource,
-        sessionID: UUID
+        sessionID: UUID,
+        afterRegistration:
+            (@Sendable () async -> Void)? = nil
     ) async throws -> ImportedJournalFile {
+
         try Task.checkCancellation()
+
         try beginImport(sessionID: sessionID)
-        
+
         defer {
             finishImport(sessionID: sessionID)
         }
-        
+
+        if let afterRegistration {
+
+            await afterRegistration()
+
+            try Task.checkCancellation()
+
+            guard sessions[sessionID]?.isClosing == false else {
+                throw JournalFileStorageError.sessionUnavailable
+            }
+        }
+
         let directory = sessionDirectory(for: sessionID)
         
         let file: ImportedJournalFile = try await withCheckedThrowingContinuation {
@@ -638,15 +816,23 @@ actor JournalFileStorage {
         from importedFile: ImportedJournalFile
     ) async throws -> PreparedJournalFile {
 
-        // Check whether the task has been cancelled.
         try Task.checkCancellation()
 
-        // Register an active operation for this session.
-        try beginImport(sessionID: importedFile.formSessionID)
+        let sessionID = importedFile.formSessionID
+        let fileID = importedFile.id
 
-        // Always finish the operation when leaving this method.
+        guard let state = sessions[sessionID],
+              !state.preparingFileIDs.contains(fileID) else {
+            throw JournalFileStorageError.fileUnavailable
+        }
+
+        try beginImport(sessionID: sessionID)
+
+        sessions[sessionID]?.preparingFileIDs.insert(fileID)
+
         defer {
-            finishImport(sessionID: importedFile.formSessionID)
+            sessions[sessionID]?.preparingFileIDs.remove(fileID)
+            finishImport(sessionID: sessionID)
         }
 
         // Verify that the file belongs to this session.

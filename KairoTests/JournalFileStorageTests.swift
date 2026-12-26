@@ -424,6 +424,505 @@ struct JournalFileStorageTests {
         )
     }
 
+    // MARK: - Completed Recording Cleanup
+
+    @Test
+    func discardCompletedRecordingRemovesOnlyAudio() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let documentURL = fixture.rootDirectory
+            .appendingPathComponent("Keep.txt")
+
+        let documentData = Data("Keep this document.".utf8)
+
+        try documentData.write(to: documentURL)
+
+        let document = try await storage.importFile(
+            from: .appOwned(documentURL),
+            sessionID: sessionID
+        )
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let audio = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        #expect(
+            FileManager.default.fileExists(
+                atPath: audio.temporaryURL.path
+            )
+        )
+
+        try await storage.discardCompletedRecording(audio)
+
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: audio.temporaryURL.path
+            )
+        )
+
+        let preservedDocument = try Data(
+            contentsOf: document.temporaryURL
+        )
+
+        #expect(preservedDocument == documentData)
+
+        // Repeated cleanup must remain safe.
+        try await storage.discardCompletedRecording(audio)
+
+        await storage.closeSession(id: sessionID)
+    }
+
+    @Test
+    func discardRecordingDuringDocumentImportIsSafe() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let audio = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        let documentURL = fixture.rootDirectory
+            .appendingPathComponent("Concurrent.txt")
+
+        let expectedData = Data("Concurrent import.".utf8)
+
+        try expectedData.write(to: documentURL)
+
+        let importRegistered = AudioTestGate()
+        let continueImport = AudioTestGate()
+
+        let importTask = Task { @MainActor in
+
+            do {
+
+                return try await storage.importFile(
+                    from: .appOwned(documentURL),
+                    sessionID: sessionID,
+                    afterRegistration: {
+
+                        await importRegistered.open()
+                        await continueImport.wait()
+                    }
+                )
+
+            } catch {
+
+                importRegistered.open()
+                throw error
+            }
+        }
+
+        // The document import is registered but suspended.
+        await importRegistered.wait()
+
+        do {
+
+            try await storage.discardCompletedRecording(audio)
+
+        } catch {
+
+            continueImport.open()
+
+            _ = await importTask.result
+
+            throw error
+        }
+
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: audio.temporaryURL.path
+            )
+        )
+
+        continueImport.open()
+
+        let document = try await importTask.value
+
+        let actualData = try Data(
+            contentsOf: document.temporaryURL
+        )
+
+        #expect(actualData == expectedData)
+        #expect(document.formSessionID == sessionID)
+
+        await storage.closeSession(id: sessionID)
+    }
+
+    // MARK: - Audio Playback Storage
+
+    @Test
+    func stagedAudioCanBeLoadedForPlayback() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let imported = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        let expectedData = try Data(
+            contentsOf: imported.temporaryURL
+        )
+
+        let playbackData = try await storage.playbackData(
+            for: .imported(imported)
+        )
+
+        // Playback must preserve the original audio bytes.
+        #expect(!playbackData.isEmpty)
+        #expect(playbackData == expectedData)
+        #expect(Int64(playbackData.count) == imported.fileSize)
+
+        // Loading audio must not consume the staged recording.
+        #expect(
+            FileManager.default.fileExists(
+                atPath: imported.temporaryURL.path
+            )
+        )
+
+        await storage.closeSession(id: sessionID)
+    }
+
+    @Test
+    func permanentAudioCanBeLoadedForPlayback() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let imported = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        let expectedData = try Data(
+            contentsOf: imported.temporaryURL
+        )
+
+        let prepared = try await storage.preparePermanentCopy(
+            from: imported
+        )
+
+        // Permanent playback must not depend on the staging session.
+        await storage.closeSession(id: sessionID)
+
+        let draft = JournalFileDraft.existing(
+            id: imported.id,
+            displayName: imported.displayName,
+            storedFileName: prepared.storedFileName,
+            contentTypeIdentifier: imported.contentTypeIdentifier,
+            fileSize: imported.fileSize
+        )
+
+        let playbackData = try await storage.playbackData(
+            for: draft
+        )
+
+        #expect(!playbackData.isEmpty)
+        #expect(playbackData == expectedData)
+
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: imported.temporaryURL.path
+            )
+        )
+
+        #expect(
+            FileManager.default.fileExists(
+                atPath: prepared.permanentURL.path
+            )
+        )
+    }
+
+    @Test
+    func playbackRejectsNonAudioAttachments() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let documentURL = fixture.rootDirectory
+            .appendingPathComponent("Document.txt")
+
+        let expectedData = Data("Journal document".utf8)
+
+        try expectedData.write(to: documentURL)
+
+        let imported = try await storage.importFile(
+            from: .appOwned(documentURL),
+            sessionID: sessionID
+        )
+
+        // Imported documents cannot be played as audio.
+        await #expect(
+            throws: JournalFileStorageError.unsupportedType
+        ) {
+            _ = try await storage.playbackData(
+                for: .imported(imported)
+            )
+        }
+
+        let prepared = try await storage.preparePermanentCopy(
+            from: imported
+        )
+
+        let draft = JournalFileDraft.existing(
+            id: imported.id,
+            displayName: imported.displayName,
+            storedFileName: prepared.storedFileName,
+            contentTypeIdentifier: imported.contentTypeIdentifier,
+            fileSize: imported.fileSize
+        )
+
+        // Permanent documents must also be rejected.
+        await #expect(
+            throws: JournalFileStorageError.unsupportedType
+        ) {
+            _ = try await storage.playbackData(
+                for: draft
+            )
+        }
+
+        // Rejected playback must not modify either file.
+        #expect(
+            try Data(contentsOf: imported.temporaryURL)
+            == expectedData
+        )
+
+        #expect(
+            try Data(contentsOf: prepared.permanentURL)
+            == expectedData
+        )
+
+        await storage.closeSession(id: sessionID)
+    }
+
+    @Test
+    func playbackRejectsMismatchedStagingURL() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let imported = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        let externalURL = fixture.rootDirectory
+            .appendingPathComponent(UUID().uuidString + ".m4a")
+
+        try FileManager.default.copyItem(
+            at: imported.temporaryURL,
+            to: externalURL
+        )
+
+        let forged = ImportedJournalFile(
+            id: imported.id,
+            displayName: imported.displayName,
+            temporaryURL: externalURL,
+            contentTypeIdentifier: imported.contentTypeIdentifier,
+            fileSize: imported.fileSize,
+            formSessionID: sessionID
+        )
+
+        // Valid audio outside the expected staging path must be rejected.
+        await #expect(
+            throws: JournalFileStorageError.fileUnavailable
+        ) {
+            _ = try await storage.playbackData(
+                for: .imported(forged)
+            )
+        }
+
+        #expect(
+            FileManager.default.fileExists(
+                atPath: externalURL.path
+            )
+        )
+
+        #expect(
+            FileManager.default.fileExists(
+                atPath: imported.temporaryURL.path
+            )
+        )
+
+        await storage.closeSession(id: sessionID)
+    }
+
+    @Test
+    func playbackRejectsClosedSession() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+        let sessionID = try await storage.createSession()
+
+        let recording = try await storage.beginAudioRecording(
+            sessionID: sessionID
+        )
+
+        try writeAudio(
+            to: recording.url,
+            duration: 2
+        )
+
+        let imported = try await storage.finishAudioRecording(
+            sessionID: sessionID,
+            recordingID: recording.recordingID
+        )
+
+        await storage.closeSession(id: sessionID)
+
+        // Closed sessions must not provide staged audio.
+        await #expect(
+            throws: JournalFileStorageError.sessionUnavailable
+        ) {
+            _ = try await storage.playbackData(
+                for: .imported(imported)
+            )
+        }
+
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: imported.temporaryURL.path
+            )
+        )
+    }
+
+    @Test
+    func playbackRejectsInvalidAudioData() async throws {
+
+        let fixture = try makeFixture()
+
+        defer {
+            removeFixture(fixture)
+        }
+
+        let storage = fixture.storage
+
+        try await storage.prepareDirectories()
+
+        let storedFileName = UUID().uuidString + ".m4a"
+
+        let audioURL = fixture.audioDirectory
+            .appendingPathComponent(storedFileName)
+
+        let invalidData = Data("Invalid audio content".utf8)
+
+        try invalidData.write(to: audioURL)
+
+        let draft = JournalFileDraft.existing(
+            id: UUID(),
+            displayName: "Invalid Recording.m4a",
+            storedFileName: storedFileName,
+            contentTypeIdentifier: UTType.mpeg4Audio.identifier,
+            fileSize: Int64(invalidData.count)
+        )
+
+        // A valid extension and metadata do not guarantee valid audio.
+        await #expect(
+            throws: JournalFileStorageError.invalidAudio
+        ) {
+            _ = try await storage.playbackData(
+                for: draft
+            )
+        }
+
+        // Failed playback must not delete permanent attachments.
+        #expect(
+            try Data(contentsOf: audioURL) == invalidData
+        )
+    }
+
     // MARK: - Audio Recovery
 
     @Test
@@ -551,7 +1050,7 @@ struct JournalFileStorageTests {
 
     // MARK: - Test Fixture
 
-    private struct Fixture {
+    struct Fixture {
         let rootDirectory: URL
         let documentsDirectory: URL
         let audioDirectory: URL
@@ -560,7 +1059,7 @@ struct JournalFileStorageTests {
 
     // MARK: - Helpers
 
-    private func makeFixture() throws -> Fixture {
+    func makeFixture() throws -> Fixture {
 
         let rootDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent(
@@ -610,7 +1109,7 @@ struct JournalFileStorageTests {
         )
     }
 
-    private func writeAudio(
+    func writeAudio(
         to url: URL,
         duration: TimeInterval
     ) throws {
@@ -672,7 +1171,7 @@ struct JournalFileStorageTests {
         }
     }
 
-    private func removeFixture(_ fixture: Fixture) {
+    func removeFixture(_ fixture: Fixture) {
 
         do {
             try FileManager.default.removeItem(
